@@ -106,6 +106,38 @@ resource "aws_cloudtrail" "main" {
   is_multi_region_trail         = true
   enable_log_file_validation    = true
 
+  advanced_event_selector {
+    name = "Management events"
+
+    field_selector {
+      field  = "eventCategory"
+      equals = ["Management"]
+    }
+  }
+
+  dynamic "advanced_event_selector" {
+    for_each = (var.create_phase3_prereqs || var.create_s3_cloudfront) ? [1] : []
+
+    content {
+      name = "S3 media files data events"
+
+      field_selector {
+        field  = "eventCategory"
+        equals = ["Data"]
+      }
+
+      field_selector {
+        field  = "resources.type"
+        equals = ["AWS::S3::Object"]
+      }
+
+      field_selector {
+        field       = "resources.ARN"
+        starts_with = ["${aws_s3_bucket.media[0].arn}/files/"]
+      }
+    }
+  }
+
   depends_on = [aws_s3_bucket_policy.logs]
 
   tags = {

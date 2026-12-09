@@ -17,7 +17,7 @@ Before starting, confirm these items on your workstation and AWS account:
 | Phase 1 | VPC, 6 subnets, IGW, NAT Gateway, S3 Gateway Endpoint, chained Security Groups, private EC2 via SSM, encrypted Single-AZ RDS MySQL 8.4, schema import | NAT Gateway, EC2, RDS Single-AZ |
 | Phase 2 | In-place RDS upgrade to Multi-AZ with 7-day backups and autoscaling, SSM `SecureString` secrets, artifacts S3 bucket, ALB, Target Group, Launch Template, ASG | Multi-AZ RDS, ALB, 2 to 4 EC2 nodes |
 | Phase 3 | Private `frontend` and `media` S3 buckets, CloudFront OAC, SPA rewrite CloudFront Function, CloudFront distribution, `alb-sg` prefix list and `X-Origin-Verify` lockdown | CloudFront traffic, S3 storage |
-| Phase 4 | CloudWatch custom metrics, SNS email topic, dashboard, 4 alarms, Multi-Region CloudTrail with `media` data events, IAM RBAC groups, `$0/hour` teardown | CloudWatch alarms, CloudTrail data events, S3 logs |
+| Phase 4 | CloudWatch custom metrics, SNS email topic, dashboard, 4 alarms, Multi-Region CloudTrail with `media` data events, IAM RBAC groups | CloudWatch alarms, CloudTrail data events, S3 logs |
 
 ---
 
@@ -375,7 +375,7 @@ systemctl enable --now bastionless-3tier-backend.service
    - **Load balancing.** **Attach to an existing load balancer** -> **Choose from your load balancer target groups** -> `bastionless-3tier-tg`
    - **Health checks.** Check **Turn on Elastic Load Balancing health checks** and set **Health check grace period** to `300` seconds
    - **Group size.** Desired capacity `2`, Min desired capacity `2`, Max desired capacity `4`
-   - **Scaling.** Choose **Target tracking scaling policy**, Metric type `Average CPU utilization`, Target value `70`, Instance warmup `300` seconds
+   - **Scaling.** Choose **Target tracking scaling policy**, Metric type `Average CPU utilization`, Target value `60`, Instance warmup `300` seconds
    - **Add tags.** Add `Name` = `bastionless-3tier-backend-node` (Tag new instances checked)
 5. Select **Create Auto Scaling group**.
 
@@ -589,9 +589,9 @@ function handler(event) {
 
 ---
 
-## Phase 4. Observability, auditing, IAM RBAC, and `$0/hour` teardown
+## Phase 4. Observability, auditing, and IAM RBAC
 
-Phase 4 completes operational visibility with batched custom API metrics, SNS email alerts, a CloudWatch dashboard, four alarms, Multi-Region CloudTrail auditing, scoped IAM RBAC groups, and an ordered teardown checklist to reduce hourly costs to `$0/hour` between study sessions.
+Phase 4 adds operational visibility with batched custom API metrics, SNS email alerts, a CloudWatch dashboard, four alarms, Multi-Region CloudTrail auditing, and scoped IAM RBAC groups.
 
 ### 4.1 Verify CloudWatch custom metrics (`Bastionless3Tier/API`)
 
@@ -617,30 +617,30 @@ With `CW_METRICS_ENABLED=true` (or `S3_MEDIA_BUCKET` set), [`sample-app/backend/
 
 1. Open the **CloudWatch** console -> **Dashboards** -> **Create dashboard**, name it `bastionless-3tier-dashboard`, and add four **Line** widgets:
    - **API Requests & Errors.** Metrics `RequestCount`, `Error4xxCount`, `Error5xxCount`, `ItemWriteCount`, and `DbErrorCount` under `Bastionless3Tier/API` (`Environment = prod`), statistic `Sum`, period `5 minutes`.
-   - **API Latency (ms).** Metric `ApiLatencyMs` under `Bastionless3Tier/API` (`Environment = prod`), statistics `Average` and `p95`, period `5 minutes`.
+   - **API Latency (ms).** Metric `ApiLatencyMs` under `Bastionless3Tier/API` (`Environment = prod`), statistics `Average` and `Maximum`, period `5 minutes`.
    - **ASG CPU & Credit Balance.** Metrics `CPUUtilization` (`Average`) and `CPUCreditBalance` (`Minimum`, right Y-axis) under `AWS/EC2` -> `By Auto Scaling Group` (`bastionless-3tier-asg`).
    - **RDS CPU & Free Storage.** Metrics `CPUUtilization` (`Average`) and `FreeStorageSpace` (`Average`, right Y-axis) under `AWS/RDS` -> `Per-Database Metrics` (`bastionless-3tier-rds`).
 2. Save the dashboard.
-3. Open **Alarms** -> **All alarms** and select **Create alarm** for each of these four alarms, routing every alarm's **In alarm** notification to `bastionless-3tier-alert-topic` (`Period = 5 minutes`, `Datapoints to alarm = 1 out of 1`, **Missing data treatment** = `Treat missing data as good (not breaching)`):
+3. Open **Alarms** -> **All alarms** and select **Create alarm** for each of these four alarms, routing every alarm's **In alarm** notification to `bastionless-3tier-alert-topic` (`Period = 5 minutes` / `300` seconds, `Datapoints to alarm = 1 out of 1`, **Missing data treatment** = `Treat missing data as good (not breaching)`):
 
 | Alarm name | Namespace and metric | Dimensions | Statistic | Threshold condition |
 | --- | --- | --- | --- | --- |
-| `bastionless-3tier-api-5xx` | `Bastionless3Tier/API` -> `Error5xxCount` | `Environment = prod` | `Sum` | `Greater than 5` |
-| `bastionless-3tier-api-latency-p95` | `Bastionless3Tier/API` -> `ApiLatencyMs` | `Environment = prod` | `p95` | `Greater than 1000` |
-| `bastionless-3tier-alb-unhealthy-hosts` | `AWS/ApplicationELB` -> `UnHealthyHostCount` | `TargetGroup` (`bastionless-3tier-tg`) + `LoadBalancer` (`bastionless-3tier-alb`) | `Maximum` | `Greater/Equal >= 1` |
-| `bastionless-3tier-rds-high-cpu` | `AWS/RDS` -> `CPUUtilization` | `DBInstanceIdentifier = bastionless-3tier-rds` | `Average` | `Greater than 70` |
+| `bastionless-3tier-rds-low-storage` | `AWS/RDS` -> `FreeStorageSpace` | `DBInstanceIdentifier = bastionless-3tier-rds` | `Average` | `Lower than 4294967296` (4 GiB in bytes) |
+| `bastionless-3tier-ec2-low-cpu-credit` | `AWS/EC2` -> `CPUCreditBalance` | `AutoScalingGroupName = bastionless-3tier-asg` | `Minimum` | `Lower than 20` |
+| `bastionless-3tier-asg-high-cpu` | `AWS/EC2` -> `CPUUtilization` | `AutoScalingGroupName = bastionless-3tier-asg` | `Average` | `Greater than 70` (70%) |
+| `bastionless-3tier-alb-5xx` | `AWS/ApplicationELB` -> `HTTPCode_Target_5XX_Count` | `LoadBalancer` (`bastionless-3tier-alb`) | `Sum` | `Greater than 5` |
 
 ### 4.4 Create the audit logs S3 bucket and Multi-Region CloudTrail
 
-1. In the **S3** console (`ap-southeast-1`), create `bastionless-3tier-audit-logs-<suffix>` with **Block all public access** enabled and **SSE-S3 (`AES256`)** with **Bucket Key** enabled.
-2. Open `bastionless-3tier-audit-logs-<suffix>`, go to the **Management** tab, and choose **Create lifecycle rule**:
+1. In the **S3** console (`ap-southeast-1`), create `bastionless-3tier-logs-<suffix>` with **Block all public access** enabled and **SSE-S3 (`AES256`)** with **Bucket Key** enabled.
+2. Open `bastionless-3tier-logs-<suffix>`, go to the **Management** tab, and choose **Create lifecycle rule**:
    - **Lifecycle rule name.** `expire-cloudtrail-logs`
    - **Rule scope.** `Apply to all objects in the bucket`
    - **Lifecycle rule actions.** Check **Expire current versions of objects** and set **Days after object creation** to `90`
    - Select **Create rule**.
 3. Open the **CloudTrail** console -> **Trails** -> **Create trail**:
    - **Trail name.** `bastionless-3tier-trail`
-   - **Storage location.** Choose **Use existing S3 bucket** and select `bastionless-3tier-audit-logs-<suffix>` (CloudTrail adds the bucket policy allowing `cloudtrail.amazonaws.com` `GetBucketAcl` and `PutObject` scoped to `AWS:SourceArn`)
+   - **Storage location.** Choose **Use existing S3 bucket** and select `bastionless-3tier-logs-<suffix>` (CloudTrail adds the bucket policy allowing `cloudtrail.amazonaws.com` `GetBucketAcl` and `PutObject` scoped to `AWS:SourceArn`)
    - **Log file SSE-KMS encryption.** Uncheck (uses bucket SSE-S3 encryption)
    - **Additional settings.** Check **Log file validation** (`Enabled`) and click **Next**
    - **Management events.** Keep **Read** and **Write** checked
@@ -745,19 +745,14 @@ With `CW_METRICS_ENABLED=true` (or `S3_MEDIA_BUCKET` set), [`sample-app/backend/
 
 4. Optionally create IAM users `bastionless-3tier-operator` (in `bastionless-3tier-builders`) and `bastionless-3tier-auditor` (in `bastionless-3tier-auditors`), sign in as each user, and confirm the **Billing and Cost Management** console denies access while infrastructure permissions match each group.
 
-### 4.6 Ordered `$0/hour` teardown checklist between lab sessions
+### Optional lab cleanup
 
-Resources fall into two billing categories once your testing session finishes:
+If you want to remove the provisioned lab resources when you finish testing, delete them in dependency order:
 
-- **`$0/hour` when left intact.** The VPC, 6 subnets, 4 route tables, Internet Gateway, S3 Gateway VPC Endpoint, Security Groups, IAM roles, IAM policies, IAM RBAC groups, SSM Standard `SecureString` parameters, CloudFront OAC, CloudFront Function, CloudWatch Dashboard, SNS topic, Launch Template, and empty S3 buckets incur zero hourly charges while idle.
-- **Hourly or storage-billed resources.** Active EC2 instances and EBS volumes, the Application Load Balancer, the Multi-AZ RDS instance, the NAT Gateway and its Elastic IP, CloudWatch alarms (past free-tier allowance), CloudTrail S3 data events, and stored S3 objects or RDS snapshots continue billing while provisioned.
-
-To return hourly compute, load balancing, database, and NAT charges to `$0/hour` without tearing down your VPC or IAM layout, delete resources in this exact dependency order:
-
-1. **Delete the Auto Scaling Group (`bastionless-3tier-asg`).** Open **EC2** -> **Auto Scaling Groups** -> select `bastionless-3tier-asg` -> **Delete**. Wait until both EC2 instances show **Terminated** and their encrypted 16 GiB EBS volumes disappear.
-2. **Delete the ALB and Target Group.** Open **Load Balancers** -> delete `bastionless-3tier-alb` -> open **Target Groups** -> delete `bastionless-3tier-tg`.
-3. **Delete the RDS instance (`bastionless-3tier-rds`).** Open **RDS** -> **Databases** -> select `bastionless-3tier-rds` -> **Actions** -> **Delete**. Uncheck **Create final snapshot** and **Retain automated backups** for `$0` lab cleanup (or keep a snapshot if you accept small S3 snapshot storage charges to restore data later).
-4. **Delete the NAT Gateway and release the Elastic IP.** Open **VPC** -> **NAT gateways** -> delete `bastionless-3tier-nat-gw` and wait until status becomes **Deleted**. Open **Elastic IPs**, select the allocated IP (`bastionless-3tier-eip`), and choose **Actions** -> **Release Elastic IP addresses** (unassociated Elastic IPs incur an hourly charge).
-5. **Stop CloudTrail and remove alarms.** Open **CloudTrail** -> **Trails** -> delete `bastionless-3tier-trail` (or stop logging) and delete the 4 CloudWatch alarms if you do not want alarm or data-event charges between sessions.
-6. **Disable or delete CloudFront (optional).** If you want zero edge requests while idle, open **CloudFront** -> select the distribution -> **Disable**, wait for deployment, then **Delete**. Your OAC and `bastionless-3tier-spa-rewrite` function remain saved at `$0`.
-7. **Empty S3 buckets (optional).** Open `bastionless-3tier-artifacts-<suffix>`, `bastionless-3tier-frontend-<suffix>`, `bastionless-3tier-media-<suffix>`, and `bastionless-3tier-audit-logs-<suffix>` and choose **Empty** (and **Delete** if you want to remove the buckets completely) so stored objects incur `$0`.
+- **Delete `bastionless-3tier-asg`.** In **EC2** -> **Auto Scaling Groups**, delete `bastionless-3tier-asg` and wait until all EC2 instances terminate and their encrypted 16 GiB EBS volumes detach and delete.
+- **Delete `bastionless-3tier-alb` and `bastionless-3tier-tg`.** In **EC2** -> **Load Balancers**, delete `bastionless-3tier-alb`, then open **Target Groups** and delete `bastionless-3tier-tg`.
+- **Delete `bastionless-3tier-rds`.** In **RDS** -> **Databases**, delete `bastionless-3tier-rds`, unchecking **Create final snapshot** and **Retain automated backups** unless you want to keep a snapshot.
+- **Delete `bastionless-3tier-nat-gw` and release the Elastic IP.** In **VPC** -> **NAT gateways**, delete `bastionless-3tier-nat-gw`, wait for status **Deleted**, then open **Elastic IPs** and release `bastionless-3tier-eip`.
+- **Delete `bastionless-3tier-trail` and the 4 CloudWatch alarms.** In **CloudTrail** -> **Trails**, delete `bastionless-3tier-trail`, then delete the four alarms in **CloudWatch** -> **Alarms**.
+- **Disable and delete the CloudFront distribution.** In **CloudFront** -> **Distributions**, disable the distribution, wait for deployment to finish, then delete it.
+- **Empty and delete the S3 buckets.** Empty `bastionless-3tier-artifacts-<suffix>`, `bastionless-3tier-frontend-<suffix>`, `bastionless-3tier-media-<suffix>`, and `bastionless-3tier-logs-<suffix>`, then delete the buckets if you no longer need them.

@@ -1,6 +1,6 @@
 # Architecture guide
 
-This document explains the AWS Solutions Architecture behind this 3-tier web stack. It covers the progression from a Phase 1 single-AZ baseline to a Production Multi-AZ topology, Multi-AZ failover behavior, defense-in-depth controls, observability pipelines, and AWS cost drivers.
+This document explains the AWS Solutions Architecture behind this 3-tier web stack. It covers the progression from a Phase 1 single-AZ baseline to a Production Multi-AZ topology, Multi-AZ failover behavior, defense-in-depth controls, observability pipelines, and architectural cost optimization.
 
 ## 1. Phase 1 baseline to Production Multi-AZ evolution
 
@@ -104,17 +104,23 @@ The observability layer combines proactive alerting, a single-pane dashboard, an
   - **`ec2-low-cpu-credit`.** Triggers when `AWS/EC2 CPUCreditBalance` minimum drops below `20`.
   - **`asg-high-cpu`.** Triggers when `AWS/EC2 CPUUtilization` average exceeds `70%`.
   - **`alb-5xx`.** Triggers when `AWS/ApplicationELB HTTPCode_Target_5XX_Count` sum exceeds `5`.
-- **CloudTrail.** A multi-region trail includes global service events, enables log file integrity validation, and writes to a dedicated `logs` S3 bucket with a 30-to-90-day lifecycle expiration rule (90 days by default).
+- **CloudTrail.** A multi-region trail logs management events plus S3 data events (`Read`/`Write`) filtered to the `media` bucket `files/` prefix, includes global service events, enables log file integrity validation, and writes to a dedicated `logs` S3 bucket with a 30-to-90-day lifecycle expiration rule (90 days by default).
 
-## 5. AWS cost drivers and idle cost control
+## 5. Architectural cost optimization
 
-Understanding which AWS resources bill continuously versus which remain free at rest keeps lab experiments at `$0/hour` between study sessions.
+This architecture limits ongoing data-transfer, API, edge, and storage charges through five design decisions while keeping the primary hourly compute and networking drivers explicit.
 
-| Layer | Hourly cost drivers (when active) | Zero-idle retained resources (`$0/hour`) |
+| Optimization lever | Configuration | Cost impact |
 | --- | --- | --- |
-| Networking | Primary NAT Gateway (and optional secondary AZ2 NAT Gateway for full AZ independence) plus Elastic IPs | VPC, 6 subnets across 2 AZs, route tables, Internet Gateway (IGW), S3 Gateway VPC Endpoint, Security Groups |
-| Compute and load balancing | Application Load Balancer, EC2 `t3.micro` Auto Scaling instances, gp3 EBS root volumes | IAM roles and instance profiles |
-| Database | RDS MySQL 8.4 (`db.t3.micro`), Multi-AZ synchronous standby, gp3 storage | SSM Parameter Store `Standard` tier parameters (KMS-encrypted `SecureString`) |
-| Edge and storage | Active CloudFront distribution traffic and stored S3 objects/requests | CloudFront Origin Access Control (OAC), CloudFront Function, empty S3 buckets |
+| `$0` S3 Gateway VPC Endpoint | Attached to both private application route tables (`private-app-rt-az1` and `private-app-rt-az2`) | Routes artifact pulls and `files/*` media uploads directly to S3, avoiding NAT Gateway per-GB data processing fees |
+| 60-second `PutMetricData` batching | In-memory buffer in [`sample-app/backend/index.js`](../sample-app/backend/index.js) flushed every `60000` ms (`30000` ms floor) and on shutdown | Sends one CloudWatch `PutMetricData` API call per interval instead of one call per HTTP request |
+| CloudFront `PriceClass_200` | Edge distribution price class excluding South America and Australia/New Zealand | Covers North America, Europe, Asia (`ap-southeast-1`), Middle East, and Africa without premium edge surcharges |
+| S3 Bucket Keys | Enabled alongside SSE-S3 (`AES256`) on the `artifacts`, `frontend`, `media`, and `logs` buckets | Reduces per-object encryption request overhead as object volume grows |
+| 90-day CloudTrail S3 lifecycle | `expire-cloudtrail-logs` rule on the `logs` bucket (`90` days default, `30` to `90` day range) | Bounds audit log storage growth automatically without manual pruning |
 
-Deleting or pausing the NAT Gateways, ALB, EC2 Auto Scaling instances, and Multi-AZ RDS instance between lab sessions drops hourly infrastructure charges to `$0/hour` while leaving the VPC, subnets, route tables, IGW, S3 Gateway Endpoint, Security Groups, IAM roles, SSM Standard parameters, OAC, and CloudFront Function intact.
+### Primary hourly cost drivers
+
+- **Networking.** The primary NAT Gateway and Elastic IP (plus an optional secondary AZ2 NAT Gateway for full AZ independence) bill per hour and per GB processed.
+- **Load balancing and compute.** The Application Load Balancer and `2` to `4` `t3.micro` EC2 Auto Scaling instances with encrypted `16` GiB gp3 EBS root volumes incur hourly compute and storage charges while running.
+- **Database.** RDS MySQL 8.4 (`db.t3.micro`) in Multi-AZ mode with synchronous standby and `20` to `50` GiB gp3 storage incurs continuous instance and storage charges.
+- **Edge and observability.** Active CloudFront data transfer, S3 storage and requests, CloudWatch alarms, and CloudTrail S3 data events scale with traffic and object volume.

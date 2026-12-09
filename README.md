@@ -82,14 +82,17 @@ bastionless-aws-3tier/
     └── d2/
 ```
 
-## Cost optimization and lab teardown
+## Architectural cost optimization
 
-Separating hourly data-plane resources from zero-idle control-plane definitions keeps lab costs predictable across study sessions.
+Five architectural choices keep ongoing data-transfer, API, edge, and storage costs predictable under traffic:
 
-- **Hourly-billed resources.** NAT Gateways, the Application Load Balancer, EC2 `t3.micro` Auto Scaling Group instances with gp3 EBS volumes, and the Multi-AZ RDS MySQL 8.4 instance (`db.t3.micro` and gp3 storage) incur charges every hour they stay provisioned, even with zero traffic.
-- **$0/hour idle resources.** The VPC, 6 subnets, route tables, Internet Gateway (IGW), S3 Gateway VPC Endpoint, Security Groups, IAM roles and policies, SSM Parameter Store Standard parameters, CloudFront Origin Access Control (OAC), CloudFront Function, and empty S3 buckets cost `$0/hour` when idle.
+- **`$0` S3 Gateway VPC Endpoint.** Attached to both private application route tables (`private-app-rt-az1` and `private-app-rt-az2`), so EC2 artifact pulls from `releases/*` and media uploads to `files/*` bypass the NAT Gateway and avoid NAT data-processing fees.
+- **60-second in-memory metric batching.** [`sample-app/backend/index.js`](sample-app/backend/index.js) aggregates six custom API metrics in memory and sends one CloudWatch `PutMetricData` call every `CW_FLUSH_INTERVAL_MS` (`60000` ms by default, `30000` ms floor) instead of calling CloudWatch on every HTTP request.
+- **CloudFront `PriceClass_200`.** Includes North America, Europe, Asia (including `ap-southeast-1`), Middle East, and Africa edge locations while excluding higher-cost South America and Australia/New Zealand edge tiers.
+- **S3 Bucket Keys.** Enabled alongside SSE-S3 (`AES256`) on the `artifacts`, `frontend`, `media`, and `logs` buckets to reduce per-object encryption request overhead.
+- **90-day CloudTrail S3 lifecycle expiration.** Expires audit log objects after `90` days via the `expire-cloudtrail-logs` rule so log storage stays bounded.
 
-Note: The `terraform/` directory only holds helper scripts used to pause and tear down lab resources to `$0/hour` between study sessions; the architecture itself was designed and built in the AWS Console.
+Note: The `terraform/` directory only holds helper scripts used for lab provisioning and cleanup; the architecture itself was designed and built in the AWS Console.
 
 ## Reference workload (`sample-app/`)
 
@@ -114,7 +117,6 @@ Working through this build from a single-AZ baseline up to a multi-AZ setup chan
 - **Putting CloudFront in front of an ALB does not automatically lock down the origin.** An internet-facing ALB still exposes a public DNS endpoint that anyone can hit directly. Injecting a shared `X-Origin-Verify` secret header from CloudFront and dropping requests at the ALB listener when that header is missing closes the bypass without needing private-link complexity.
 - **Same-origin proxying saves a lot of CORS and TLS headaches.** Instead of managing an ACM certificate on the ALB for a separate API subdomain, CloudFront serves the React SPA from S3 and forwards `/item*` and `/health*` to the ALB over HTTP. The browser only ever talks HTTPS to one origin, and the frontend builds with an empty `REACT_APP_API_URL`.
 - **S3 static hosting for an SPA breaks on page reloads unless you rewrite routes at the edge.** Returning `index.html` on 403/404 works as a fallback, but rewriting extensionless paths to `/index.html` in a CloudFront viewer-request function handles React Router URLs cleanly while keeping both S3 buckets private behind Origin Access Control (OAC).
-- **Plan teardown controls before provisioning expensive resources.** NAT Gateways, ALBs, and Multi-AZ RDS instances bill every hour whether anyone visits the site or not. Planning a clean teardown routine from day one kept idle lab costs at `$0/hour` while leaving the non-billable VPC layout, IAM roles, and SSM parameters intact.
 
 ## Useful topics covered in this repo
 
@@ -127,4 +129,4 @@ If you are studying AWS Solutions Architect patterns or building a similar 3-tie
 
 ## Architecture guide
 
-Read [`docs/architecture.md`](docs/architecture.md) for the Phase 1 baseline to Production Multi-AZ progression, Multi-AZ failover behavior, defense-in-depth controls, CloudWatch and CloudTrail observability setup, and AWS cost drivers. Follow [`docs/setup-guide.md`](docs/setup-guide.md) for the 4-phase AWS Management Console setup walkthrough.
+Read [`docs/architecture.md`](docs/architecture.md) for the Phase 1 baseline to Production Multi-AZ progression, Multi-AZ failover behavior, defense-in-depth controls, CloudWatch and CloudTrail observability setup, and architectural cost optimization. Follow [`docs/setup-guide.md`](docs/setup-guide.md) for the 4-phase AWS Management Console setup walkthrough.
