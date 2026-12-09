@@ -1,0 +1,49 @@
+# Copy to terraform.tfvars (never commit real secrets or untracked .tfvars files).
+# Supply sensitive values via PowerShell environment variables before running plan/apply:
+#   $env:TF_VAR_db_password = "YOUR_STRONG_PASSWORD"
+#   $env:TF_VAR_origin_verify_secret = "YOUR_AT_LEAST_24_CHAR_SECRET"
+
+aws_region    = "ap-southeast-1"
+aws_profile   = ""
+project_name  = "bastionless-3tier"
+bucket_suffix = "<your-unique-suffix>"
+
+# Optional explicit S3 bucket name overrides (leave empty to use <project_name>-<role>-<bucket_suffix>)
+# artifacts_bucket_name = ""
+# frontend_bucket_name  = ""
+# media_bucket_name     = ""
+# logs_bucket_name      = ""
+
+cors_origins      = "https://<cloudfront-domain>"
+alb_ingress_cidrs = ["0.0.0.0/0"] # Restrict to <YOUR_IP>/32 during lab testing
+
+# NAT Gateway HA toggle (false = 1 NAT GW in AZ1; true = 2 NAT GWs across AZ1 + AZ2)
+create_nat_gateway = true
+enable_ha_nat      = false
+
+create_rds     = true
+rds_multi_az   = true
+create_alb_asg = true
+
+# Edge and observability toggles
+restrict_alb_to_cloudfront = true
+create_phase3_prereqs      = true
+create_s3_cloudfront       = true
+create_observability       = false
+cloudfront_price_class     = "PriceClass_200"
+# alb_origin_domain_name   = ""
+
+# Observability settings (when create_observability = true)
+logs_expiration_days = 90
+cw_namespace         = "Bastionless3Tier/API"
+cw_environment       = "prod"
+# alert_email        = "you@example.com"
+# alb_arn_suffix     = ""
+
+# Between-session FinOps teardown snippet: replace the active toggles above to stop hourly
+# compute, NAT, RDS, ALB, and CloudFront charges while keeping $0 S3/IAM/SSM/OAC intact:
+# create_nat_gateway   = false
+# enable_ha_nat        = false
+# create_rds           = false
+# create_alb_asg       = false
+# create_s3_cloudfront = false
